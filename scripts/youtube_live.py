@@ -175,7 +175,7 @@ def cmd_create(args, yt, state):
             "enableDvr": True,
             "enableContentEncryption": False,
             "latencyPreference": cfg.get("latency", "normal"),  # normal|low|ultraLow
-            "enableEmbed": True,
+            "enableEmbed": bool(cfg.get("enable_embed", True)),
         },
     }
     resp = call(yt.liveBroadcasts().insert,
