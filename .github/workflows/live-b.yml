@@ -379,22 +379,58 @@ jobs:
               VCODEC="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$MAIN")"
               ACODEC="$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$MAIN")"
               if [ "$VCODEC" = "h264" ] && [ "$ACODEC" = "aac" ]; then
-                timeout "$SECONDS_LIMIT" ffmpeg -hide_banner -loglevel warning -re -stream_loop -1 -i "$MAIN" \
-                  -c copy -f flv "$RTMP" || true
+                # Auto-sambung ulang: kalau ffmpeg mati di tengah (mis. RTMP
+                # diputus sisi YouTube — "Broken pipe"), nyalakan lagi sampai
+                # batas handoff tercapai. Broadcast TIDAK ditutup karena
+                # langkah selesai hanya setelah loop ini berakhir.
+                STREAM_END=$(( $(date +%s) + SECONDS_LIMIT ))
+                while :; do
+                  REMAIN=$(( STREAM_END - $(date +%s) ))
+                  [ "$REMAIN" -gt 0 ] || break
+                  timeout "$REMAIN" ffmpeg -hide_banner -loglevel warning -re -stream_loop -1 -i "$MAIN" \
+                    -c copy -f flv "$RTMP" || true
+                  [ "$(date +%s)" -lt "$STREAM_END" ] || break
+                  echo "Stream terputus — menyambung ulang dalam 10 detik..."
+                  sleep 10
+                done
               else
-                timeout "$SECONDS_LIMIT" ffmpeg -hide_banner -loglevel warning -re -stream_loop -1 -i "$MAIN" \
-                  -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=${FPS}" \
-                  -c:v libx264 -preset veryfast -b:v "$VBR" -maxrate "$VBR" -bufsize 9000k -g $((FPS*2)) -pix_fmt yuv420p \
-                  -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -f flv "$RTMP" || true
+                # Auto-sambung ulang: kalau ffmpeg mati di tengah (mis. RTMP
+                # diputus sisi YouTube — "Broken pipe"), nyalakan lagi sampai
+                # batas handoff tercapai. Broadcast TIDAK ditutup karena
+                # langkah selesai hanya setelah loop ini berakhir.
+                STREAM_END=$(( $(date +%s) + SECONDS_LIMIT ))
+                while :; do
+                  REMAIN=$(( STREAM_END - $(date +%s) ))
+                  [ "$REMAIN" -gt 0 ] || break
+                  timeout "$REMAIN" ffmpeg -hide_banner -loglevel warning -re -stream_loop -1 -i "$MAIN" \
+                    -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=${FPS}" \
+                    -c:v libx264 -preset veryfast -b:v "$VBR" -maxrate "$VBR" -bufsize 9000k -g $((FPS*2)) -pix_fmt yuv420p \
+                    -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -f flv "$RTMP" || true
+                  [ "$(date +%s)" -lt "$STREAM_END" ] || break
+                  echo "Stream terputus — menyambung ulang dalam 10 detik..."
+                  sleep 10
+                done
               fi
               ;;
             audio_plus_image)
               MAIN="$(cat /tmp/main_file.txt)"; IMG="$(cat /tmp/image_file.txt)"
-              timeout "$SECONDS_LIMIT" ffmpeg -hide_banner -loglevel warning -re \
-                -loop 1 -framerate "$FPS" -i "$IMG" -stream_loop -1 -i "$MAIN" \
-                -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
-                -c:v libx264 -preset veryfast -tune stillimage -b:v "$VBR" -g $((FPS*2)) \
-                -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -shortest -f flv "$RTMP" || true
+              # Auto-sambung ulang: kalau ffmpeg mati di tengah (mis. RTMP
+              # diputus sisi YouTube — "Broken pipe"), nyalakan lagi sampai
+              # batas handoff tercapai. Broadcast TIDAK ditutup karena
+              # langkah selesai hanya setelah loop ini berakhir.
+              STREAM_END=$(( $(date +%s) + SECONDS_LIMIT ))
+              while :; do
+                REMAIN=$(( STREAM_END - $(date +%s) ))
+                [ "$REMAIN" -gt 0 ] || break
+                timeout "$REMAIN" ffmpeg -hide_banner -loglevel warning -re \
+                  -loop 1 -framerate "$FPS" -i "$IMG" -stream_loop -1 -i "$MAIN" \
+                  -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
+                  -c:v libx264 -preset veryfast -tune stillimage -b:v "$VBR" -g $((FPS*2)) \
+                  -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -shortest -f flv "$RTMP" || true
+                [ "$(date +%s)" -lt "$STREAM_END" ] || break
+                echo "Stream terputus — menyambung ulang dalam 10 detik..."
+                sleep 10
+              done
               ;;
             video_plus_audio)
               # Siapkan satu file audio utuh: file tunggal dipakai langsung;
@@ -441,20 +477,44 @@ jobs:
               fi
               echo "Streaming visual '$VISUAL' + audio '$AUDIO'"
               # Visual di-loop, audio di-loop, audio visual asli diabaikan (-map).
-              timeout "$SECONDS_LIMIT" ffmpeg -hide_banner -loglevel warning \
-                -re -stream_loop -1 -i "$VISUAL" -re -stream_loop -1 -i "$AUDIO" \
-                -map 0:v:0 -map 1:a:0 \
-                -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=${FPS}" \
-                -c:v libx264 -preset veryfast -b:v "$VBR" -maxrate "$VBR" -bufsize 9000k -g $((FPS*2)) -pix_fmt yuv420p \
-                -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -f flv "$RTMP" || true
+              # Auto-sambung ulang: kalau ffmpeg mati di tengah (mis. RTMP
+              # diputus sisi YouTube — "Broken pipe"), nyalakan lagi sampai
+              # batas handoff tercapai. Broadcast TIDAK ditutup karena
+              # langkah selesai hanya setelah loop ini berakhir.
+              STREAM_END=$(( $(date +%s) + SECONDS_LIMIT ))
+              while :; do
+                REMAIN=$(( STREAM_END - $(date +%s) ))
+                [ "$REMAIN" -gt 0 ] || break
+                timeout "$REMAIN" ffmpeg -hide_banner -loglevel warning \
+                  -re -stream_loop -1 -i "$VISUAL" -re -stream_loop -1 -i "$AUDIO" \
+                  -map 0:v:0 -map 1:a:0 \
+                  -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=${FPS}" \
+                  -c:v libx264 -preset veryfast -b:v "$VBR" -maxrate "$VBR" -bufsize 9000k -g $((FPS*2)) -pix_fmt yuv420p \
+                  -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -f flv "$RTMP" || true
+                [ "$(date +%s)" -lt "$STREAM_END" ] || break
+                echo "Stream terputus — menyambung ulang dalam 10 detik..."
+                sleep 10
+              done
               ;;
             playlist)
               # selalu re-encode: aman untuk file campuran codec/resolusi/sample-rate
-              timeout "$SECONDS_LIMIT" ffmpeg -hide_banner -loglevel warning -re \
-                -stream_loop -1 -f concat -safe 0 -i /tmp/playlist.txt \
-                -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=${FPS}" \
-                -c:v libx264 -preset veryfast -b:v "$VBR" -maxrate "$VBR" -bufsize 9000k -g $((FPS*2)) -pix_fmt yuv420p \
-                -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -f flv "$RTMP" || true
+              # Auto-sambung ulang: kalau ffmpeg mati di tengah (mis. RTMP
+              # diputus sisi YouTube — "Broken pipe"), nyalakan lagi sampai
+              # batas handoff tercapai. Broadcast TIDAK ditutup karena
+              # langkah selesai hanya setelah loop ini berakhir.
+              STREAM_END=$(( $(date +%s) + SECONDS_LIMIT ))
+              while :; do
+                REMAIN=$(( STREAM_END - $(date +%s) ))
+                [ "$REMAIN" -gt 0 ] || break
+                timeout "$REMAIN" ffmpeg -hide_banner -loglevel warning -re \
+                  -stream_loop -1 -f concat -safe 0 -i /tmp/playlist.txt \
+                  -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=${FPS}" \
+                  -c:v libx264 -preset veryfast -b:v "$VBR" -maxrate "$VBR" -bufsize 9000k -g $((FPS*2)) -pix_fmt yuv420p \
+                  -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -f flv "$RTMP" || true
+                [ "$(date +%s)" -lt "$STREAM_END" ] || break
+                echo "Stream terputus — menyambung ulang dalam 10 detik..."
+                sleep 10
+              done
               ;;
           esac
           echo "ffmpeg selesai (handoff tercapai atau stream berakhir) pada $(date -u +%FT%TZ)"
