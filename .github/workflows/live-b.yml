@@ -319,6 +319,8 @@ jobs:
             if [ "$STOPVAR" != "true" ]; then
               gh workflow run live-b.yml --repo "$GITHUB_REPOSITORY" \
                 -f mode="${{ inputs.mode }}" -f relay=true \
+                -f scheduled_run=true \
+                -f handoff_minutes="${{ inputs.handoff_minutes }}" \
                 -f broadcast_id="${{ inputs.broadcast_id }}"
               echo "Estafet dipicu pada $(date -u +%FT%TZ)"
             else
