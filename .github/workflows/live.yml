@@ -300,30 +300,6 @@ jobs:
           echo "::add-mask::$KEY"
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
 
-      - name: Jadwalkan estafet (overlap, 5 menit sebelum berhenti)
-        if: steps.stopcheck.outputs.stopped != 'true' && inputs.relay == true
-        env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}
-          HANDOFF: ${{ steps.cfg.outputs.handoff }}
-        run: |
-          set -euo pipefail
-          # proses latar: tidur sampai (handoff - 5) menit, cek STOP lagi lewat variable repo, lalu picu job baru
-          (
-            sleep $(( (HANDOFF - 5) * 60 ))
-            STOPVAR="$(gh variable get MUSE_LIVE_STOP --repo "$GITHUB_REPOSITORY" 2>/dev/null || echo false)"
-            if [ "$STOPVAR" != "true" ]; then
-              gh workflow run live.yml --repo "$GITHUB_REPOSITORY" \
-                -f mode="${{ inputs.mode }}" -f relay=true \
-                -f scheduled_run=true \
-                -f handoff_minutes="${{ inputs.handoff_minutes }}" \
-                -f broadcast_id="${{ inputs.broadcast_id }}"
-              echo "Estafet dipicu pada $(date -u +%FT%TZ)"
-            else
-              echo "Estafet dibatalkan: MUSE_LIVE_STOP=true"
-            fi
-          ) &
-          echo "Estafet dijadwalkan dalam $((HANDOFF - 5)) menit (bila tidak di-STOP)."
-
       - name: Tunggu jam tayang (input start_at dari Worker)
         if: inputs.start_at != '' && steps.stopcheck.outputs.stopped != 'true'
         run: |
@@ -526,6 +502,28 @@ jobs:
           pip install --quiet -r requirements.txt
           python3 scripts/youtube_live.py complete \
             || echo "::warning::complete otomatis gagal — selesaikan manual: python scripts\\youtube_live.py complete"
+
+      - name: Estafet ke leg berikutnya
+        if: ${{ !cancelled() && inputs.relay == true && steps.stopcheck.outputs.stopped != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          # dispatch foreground setelah streaming selesai: leg berikutnya antre
+          # di concurrency group sampai job ini berakhir, lalu prep + tayang.
+          # (Versi lama memakai proses latar belakang + sleep; dispatch-nya
+          # gagal diam-diam pada tes 11 Dec 2026, leg 2 tidak pernah lahir.)
+          STOPVAR="$(gh variable get MUSE_LIVE_STOP --repo "$GITHUB_REPOSITORY" 2>/dev/null || echo false)"
+          if [ "$STOPVAR" = "true" ]; then
+            echo "Estafet dibatalkan: MUSE_LIVE_STOP=true"
+            exit 0
+          fi
+          gh workflow run live.yml --repo "$GITHUB_REPOSITORY" \
+            -f mode="${{ inputs.mode }}" -f relay=true \
+            -f scheduled_run=true \
+            -f handoff_minutes="${{ inputs.handoff_minutes }}" \
+            -f broadcast_id="${{ inputs.broadcast_id }}"
+          echo "Estafet dipicu pada $(date -u +%FT%TZ)"
 
       - name: Ringkasan
         if: always()
